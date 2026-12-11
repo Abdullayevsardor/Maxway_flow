@@ -417,6 +417,92 @@ def _send_async(chat_ids, text: str, button_url: str = "", token: str = ""):
     threading.Thread(target=_run, daemon=True).start()
 
 
+TG_UPLOAD_MAX = 49 * 1024 * 1024   # Telegram bot API: yuklash chegarasi ~50 MB
+TG_PHOTO_MAX = 10 * 1024 * 1024    # sendPhoto — 10 MB gacha, kattasi hujjat sifatida
+
+
+def _tg_upload(token: str, method: str, field: str, chat_id: str,
+               path: str, filename: str, caption: str = ""):
+    """Bitta faylni multipart/form-data bilan Telegram'ga yuklaydi."""
+    import uuid
+    boundary = "----maxway" + uuid.uuid4().hex
+    parts = []
+
+    def _f(name, value):
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+                      f'\r\n\r\n{value}\r\n').encode())
+
+    _f("chat_id", chat_id)
+    if caption:
+        _f("caption", caption[:1000])
+        _f("parse_mode", "HTML")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    safe = (filename or os.path.basename(path)).replace('"', "'")
+    parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
+                  f'filename="{safe}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode())
+    parts.append(data)
+    parts.append(f"\r\n--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}", data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    urllib.request.urlopen(req, timeout=120)
+
+
+def send_telegram_media(chat_id: str, files, caption: str = "", token: str = ""):
+    """Rasm/video/hujjatlarni Telegram'ga yuboradi. files: [(kind, disk_path, asl_nom)].
+    Rasm/video sifatida o'tmasa (hajm, format) — hujjat (sendDocument) sifatida qayta urinadi.
+    Xatolar tinch o'tadi (logga yoziladi)."""
+    token = token or get_bot_token()
+    if not token or not chat_id:
+        return
+    for i, (kind, path, name) in enumerate(files):
+        cap = caption if i == 0 else ""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size > TG_UPLOAD_MAX:
+            print(f">>> [MAXWAY] telegram {chat_id}: {name} juda katta ({size} B) — o'tkazildi",
+                  flush=True)
+            continue
+        tries = []
+        if kind == "image" and size <= TG_PHOTO_MAX:
+            tries.append(("sendPhoto", "photo"))
+        elif kind == "video":
+            tries.append(("sendVideo", "video"))
+        tries.append(("sendDocument", "document"))
+        for method, field in tries:
+            try:
+                _tg_upload(token, method, field, chat_id, path, name, cap)
+                break
+            except urllib.error.HTTPError as e:
+                sabab = ""
+                try:
+                    sabab = json.loads(e.read().decode()).get("description", "")
+                except Exception:
+                    pass
+                print(f">>> [MAXWAY] telegram {chat_id} {method}: HTTP {e.code} {sabab}",
+                      flush=True)
+            except Exception as e:
+                print(f">>> [MAXWAY] telegram {chat_id} {method}: {type(e).__name__}: {e}",
+                      flush=True)
+                break
+
+
+def _send_media_async(chat_ids, files, caption: str = "", token: str = ""):
+    """Fayllarni fon oqimida yuboradi — video yuklanayotganda sahifa kutib qolmasin."""
+    ids = [c for c in chat_ids if c]
+    if not ids or not files:
+        return
+
+    def _run():
+        for cid in ids:
+            send_telegram_media(cid, files, caption=caption, token=token)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def base_requests(db: Session, user):
     """Klient → o'z filiali; bo'limga biriktirilgan admin/menejer/ijrochi → faqat o'z bo'limi;
     bo'limsiz admin (категория = —) → barcha zayavkalar (bosh admin)."""
@@ -1288,12 +1374,15 @@ def add_comment(req_id: int, request: Request, text: str = Form(""),
                        text=text or f"📎 Вложения: {len(uploads)}")
     db.add(c)
     db.flush()
+    sent_files = []
     if uploads:
         os.makedirs(os.path.join("static", "uploads", "requests"), exist_ok=True)
         for i, (kind, ext, orig, data) in enumerate(uploads):
             fname = f"req_{r.id}_c{c.id}_{i}{ext}"
-            with open(os.path.join("static", "uploads", "requests", fname), "wb") as fh:
+            disk = os.path.join("static", "uploads", "requests", fname)
+            with open(disk, "wb") as fh:
                 fh.write(data)
+            sent_files.append((kind, disk, orig))
             db.add(models.Attachment(request_id=r.id, comment_id=c.id, stage="comment",
                    file_path=f"/static/uploads/requests/{fname}", kind=kind,
                    orig_name=orig))
@@ -1311,8 +1400,11 @@ def add_comment(req_id: int, request: Request, text: str = Form(""),
                    f"📌 <b>{r.title}</b>\n"
                    f"👤 {user.full_name}:\n{text}"
                    + (f"\n📎 Вложений: {len(uploads)}" if uploads else ""))
-        for cid in branch_chat_ids(db, r, creator):
+        chat_ids = branch_chat_ids(db, r, creator)
+        for cid in chat_ids:
             send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
+        # rasm/video/faylning o'zi ham — zayavka bergan odamga
+        _send_media_async(chat_ids, sent_files, caption=f"💬 <b>{r.title}</b>")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 
@@ -1335,6 +1427,7 @@ def add_solution(req_id: int, request: Request, comment: str = Form(""),
         return RedirectResponse(f"/requests/{req_id}?err=solution", 302)
     os.makedirs("static/uploads/requests", exist_ok=True)
     idx = db.query(models.Attachment).filter(models.Attachment.request_id == r.id).count()
+    sent_files = []   # telegram orqali zayavka egasiga yuboriladi
     for up in list(photos) + list(videos):
         if not up or not up.filename:
             continue
@@ -1344,10 +1437,12 @@ def add_solution(req_id: int, request: Request, comment: str = Form(""),
             continue
         fname = f"req_{r.id}_sol_{idx}{ext}"
         idx += 1
-        with open(os.path.join("static", "uploads", "requests", fname), "wb") as fh:
+        disk = os.path.join("static", "uploads", "requests", fname)
+        with open(disk, "wb") as fh:
             fh.write(up.file.read())
         db.add(models.Attachment(request_id=r.id,
                file_path=f"/static/uploads/requests/{fname}", kind=kind, stage="solution"))
+        sent_files.append((kind, disk, os.path.basename(up.filename)))
     if comment.strip():
         db.add(models.Comment(request_id=r.id, user_id=user.id,
                text="✅ Решение: " + comment.strip()))
@@ -1366,9 +1461,13 @@ def add_solution(req_id: int, request: Request, comment: str = Form(""),
         creator = db.get(models.User, r.created_by)
         tg_text = (f"✅ <b>Решение добавлено — MAXWAY</b>\n\n📌 <b>{r.title}</b>\n"
                    f"👤 {user.full_name}"
-                   + (f"\n💬 {comment.strip()}" if comment.strip() else ""))
-        for cid in branch_chat_ids(db, r, creator):
+                   + (f"\n💬 {comment.strip()}" if comment.strip() else "")
+                   + (f"\n📎 Фото/видео: {len(sent_files)}" if sent_files else ""))
+        chat_ids = branch_chat_ids(db, r, creator)
+        for cid in chat_ids:
             send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
+        # rasm/videoning o'zi ham — zayavka bergan odamga
+        _send_media_async(chat_ids, sent_files, caption=f"✅ Решение: <b>{r.title}</b>")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 

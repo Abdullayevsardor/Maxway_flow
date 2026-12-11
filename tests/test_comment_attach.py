@@ -13,8 +13,27 @@ from app import models
 
 
 @pytest.fixture(autouse=True)
-def no_tg(monkeypatch):
-    monkeypatch.setattr(main, "send_telegram", lambda *a, **kw: None)
+def tg(monkeypatch):
+    """Telegram'ni ushlaymiz: matnlar va yuborilgan fayllar (fon oqimisiz)."""
+    sent = {"text": [], "media": []}
+    monkeypatch.setattr(main, "send_telegram",
+                        lambda cid, text, **kw: sent["text"].append((cid, text)))
+    monkeypatch.setattr(main, "_send_media_async",
+                        lambda ids, files, caption="", token="":
+                        sent["media"].extend((c, list(files), caption) for c in ids if c))
+    return sent
+
+
+@pytest.fixture
+def branch_tg(db, seed):
+    """Zayavka bergan filial telegramga ulangan."""
+    u = seed["branch"]
+    old = u.telegram_chat_id
+    u.telegram_chat_id = "777"
+    db.commit()
+    yield "777"
+    u.telegram_chat_id = old
+    db.commit()
 
 
 @pytest.fixture
@@ -112,3 +131,54 @@ def test_izoh_ochirilsa_fayl_ham_ochadi(client, db, seed, executor, req):
                                       follow_redirects=False)
     assert _files(req.id, db) == []
     assert not os.path.exists(path)
+
+
+def test_izoh_fayllari_zayavka_egasiga_telegramda(client, db, executor, req, tg, branch_tg):
+    login(client, executor).post(
+        f"/requests/{req.id}/comment", data={"text": "Вот фото"},
+        files=[("files", ("f.jpg", b"\xff\xd8 fake", "image/jpeg")),
+               ("files", ("v.mp4", b"\x00\x00 fake", "video/mp4"))],
+        follow_redirects=False)
+    assert any(cid == "777" for cid, _ in tg["text"])
+    assert len(tg["media"]) == 1
+    cid, files, _cap = tg["media"][0]
+    assert cid == "777"
+    assert sorted(k for k, _, _ in files) == ["image", "video"]
+    for _, path, _ in files:
+        assert os.path.exists(path)
+
+
+def test_reshenie_foto_video_zayavka_egasiga(client, db, executor, req, tg, branch_tg):
+    req.assignees.append(executor)
+    req.status = models.Status.in_progress
+    db.commit()
+    resp = login(client, executor).post(
+        f"/requests/{req.id}/solution", data={"comment": "Заменили розетку"},
+        files=[("photos", ("done.jpg", b"\xff\xd8 fake", "image/jpeg")),
+               ("videos", ("done.mp4", b"\x00 fake", "video/mp4"))],
+        follow_redirects=False)
+    assert resp.status_code == 302
+    assert len(tg["media"]) == 1
+    cid, files, cap = tg["media"][0]
+    assert cid == "777" and "Решение" in cap
+    assert [k for k, _, _ in files] == ["image", "video"]
+    db.expire_all()
+    assert db.get(models.Request, req.id).status == models.Status.done
+
+
+def test_send_telegram_media_hujjatga_qaytadi(monkeypatch, tmp_path):
+    """sendPhoto/sendVideo rad etsa — sendDocument bilan qayta urinadi."""
+    import io
+    import urllib.error
+    f = tmp_path / "x.jpg"
+    f.write_bytes(b"123")
+    calls = []
+
+    def fake(token, method, field, chat_id, path, filename, caption=""):
+        calls.append(method)
+        if method == "sendPhoto":
+            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(main, "_tg_upload", fake)
+    main.send_telegram_media("1", [("image", str(f), "x.jpg")], token="T")
+    assert calls == ["sendPhoto", "sendDocument"]
