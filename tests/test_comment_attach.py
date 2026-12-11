@@ -55,33 +55,35 @@ def _files(r_id, db):
 
 
 @pytest.mark.parametrize("who", ["executor", "supply"])
-def test_formada_fayl_tugmalari_bor(client, seed, executor, req, who):
+def test_formada_faqat_foto_video_tugmalari(client, seed, executor, req, who):
     u = executor if who == "executor" else seed[who]
     html = login(client, u).get(f"/requests/{req.id}").text
     assert 'enctype="multipart/form-data"' in html
-    assert 'id="cmtPInp"' in html and 'id="cmtFInp"' in html
+    assert 'id="cmtPInp"' in html and 'id="cmtVInp"' in html
+    assert 'id="cmtFInp"' not in html and "📎 Файл" not in html
 
 
 @pytest.mark.parametrize("who", ["executor", "supply"])
-def test_rasm_va_fayl_biriktiriladi(client, db, seed, executor, req, who):
+def test_faqat_rasm_va_video_biriktiriladi(client, db, seed, executor, req, who):
     u = executor if who == "executor" else seed[who]
     resp = login(client, u).post(
         f"/requests/{req.id}/comment",
-        data={"text": "Фото щитка и акт"},
+        data={"text": "Фото и видео щитка"},
         files=[("files", ("shchit.jpg", b"\xff\xd8\xff fake", "image/jpeg")),
+               ("files", ("shchit.mp4", b"fake mp4", "video/mp4")),
                ("files", ("akt.pdf", b"%PDF-1.4 fake", "application/pdf")),
                ("files", ("virus.exe", b"MZ", "application/octet-stream"))],
         follow_redirects=False)
     assert resp.status_code == 302
     atts = _files(req.id, db)
-    assert sorted(a.kind for a in atts) == ["file", "image"]
+    assert sorted(a.kind for a in atts) == ["image", "video"]
     c = db.query(models.Comment).filter(models.Comment.request_id == req.id).one()
     assert all(a.comment_id == c.id for a in atts)
-    assert {a.orig_name for a in atts} == {"shchit.jpg", "akt.pdf"}
+    assert {a.orig_name for a in atts} == {"shchit.jpg", "shchit.mp4"}
     for a in atts:
         assert os.path.exists(a.file_path.lstrip("/"))
     html = client.get(f"/requests/{req.id}").text
-    assert "akt.pdf" in html and atts[0].file_path in html
+    assert all(a.file_path in html for a in atts) and "akt.pdf" not in html
 
 
 def test_faqat_fayl_matnsiz(client, db, executor, req):

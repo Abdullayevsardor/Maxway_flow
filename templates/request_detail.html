@@ -173,11 +173,8 @@
               {% for a in c_atts %}
                 {% if a.kind == 'video' %}
                 <video src="{{ a.file_path }}" controls class="attach"></video>
-                {% elif a.kind == 'image' %}
-                <a href="{{ a.file_path }}" target="_blank"><img src="{{ a.file_path }}" class="attach"></a>
                 {% else %}
-                <a href="{{ a.file_path }}" target="_blank" download="{{ a.orig_name or '' }}" class="btn btn-light"
-                   style="margin:0;font-size:13px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 {{ a.orig_name or a.file_path.rsplit('/',1)[-1] }}</a>
+                <a href="{{ a.file_path }}" target="_blank"><img src="{{ a.file_path }}" class="attach"></a>
                 {% endif %}
               {% endfor %}
             </div>
@@ -205,11 +202,7 @@
               <label class="btn btn-light" style="margin:0;cursor:pointer">🎬 Видео
                 <input type="file" name="files" id="cmtVInp" accept="video/*" multiple
                        style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden" onchange="solCnt(this,'cmtV')"></label>
-              <label class="btn btn-light" style="margin:0;cursor:pointer">📎 Файл
-                <input type="file" name="files" id="cmtFInp" multiple
-                       accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.ppt,.pptx,.txt,.zip,.rar"
-                       style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden" onchange="solCnt(this,'cmtF')"></label>
-              <span id="cmtP" class="upload-cnt"></span><span id="cmtV" class="upload-cnt"></span><span id="cmtF" class="upload-cnt"></span>
+              <span id="cmtP" class="upload-cnt"></span><span id="cmtV" class="upload-cnt"></span>
             </div>
             <button type="submit" class="btn btn-blue">➤ Отправить</button>
           </div>
@@ -217,8 +210,8 @@
         <script>
           function cmtValidate(){
             var txt=(document.getElementById('cmtText').value||'').trim();
-            var n=document.getElementById('cmtPInp').files.length+document.getElementById('cmtVInp').files.length+document.getElementById('cmtFInp').files.length;
-            if(!txt && !n){ alert('Напишите комментарий или прикрепите фото, видео или файл.'); return false; }
+            var n=document.getElementById('cmtPInp').files.length+document.getElementById('cmtVInp').files.length;
+            if(!txt && !n){ alert('Напишите комментарий или прикрепите фото или видео.'); return false; }
             return true;
           }
         </script>

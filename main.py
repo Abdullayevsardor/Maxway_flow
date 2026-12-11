@@ -1243,8 +1243,6 @@ def change_status(req_id: int, request: Request, status: str = Form(...),
 
 COMMENT_IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif")
 COMMENT_VID_EXT = (".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v", ".3gp")
-COMMENT_DOC_EXT = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xlsm", ".csv",
-                   ".ppt", ".pptx", ".txt", ".zip", ".rar")
 COMMENT_MAX_BYTES = 50 * 1024 * 1024   # bitta fayl — 50 MB gacha
 
 
@@ -1254,8 +1252,6 @@ def _comment_file_kind(filename: str):
         return "image", ext
     if ext in COMMENT_VID_EXT:
         return "video", ext
-    if ext in COMMENT_DOC_EXT:
-        return "file", ext
     return None, ext
 
 
