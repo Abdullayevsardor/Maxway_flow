@@ -403,7 +403,10 @@
       });
     });
   });
-  function open_(n){document.getElementById('modal-'+n).classList.add('open')}
+  function open_(n){
+    var m=document.getElementById('modal-'+n); m.classList.add('open');
+    if(m.querySelector('.subcatbox')) subcatRefresh(m.querySelector('.modal'));
+  }
   // filial qo'shish oynasi har safar TOZA ochiladi (brauzer avtoto'ldirishi bekor qilinadi)
   function openBranchCreate(){
     var f=document.getElementById('branchCreateForm');
@@ -448,8 +451,14 @@
       var sp = document.createElement('span'); sp.textContent = s.name;
       lb.appendChild(cb); lb.appendChild(sp); list.appendChild(lb);
     });
-    box.style.display = (allowed && subs.length) ? 'block' : 'none';
-    if(!(allowed && subs.length)) list.innerHTML = '';
+    // kategoriya tanlangan bo'lsa punkt doim ko'rinadi — podkategoriyasi
+    // bo'lmasa ham, admin nima uchun tanlov yo'qligini tushunsin
+    box.style.display = (allowed && dep) ? 'block' : 'none';
+    if(!(allowed && dep)) { list.innerHTML = ''; return; }
+    if(!subs.length){
+      list.innerHTML = '<span style="color:#94a3b8;font-size:13px">У этой категории нет подкатегорий — '
+        + 'добавьте их в «Категории» → ✏ Изменить. Сотрудник будет видеть все заявки категории.</span>';
+    }
   }
   function editUser(d, perms){
     document.getElementById('userEditForm').action='/admin/users/'+d.id+'/edit';
