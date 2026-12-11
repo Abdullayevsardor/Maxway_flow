@@ -46,7 +46,7 @@
     <select name="subcategory_id" id="rSub" class="inp" style="width:150px;flex:none;padding:8px 10px" onchange="this.form.submit()">
       <option value="">Подкатегория</option>
       {% if departments|length <= 1 and departments %}
-        {% for sc in departments[0].subcategories %}<option value="{{ sc.id }}" {{ 'selected' if f_subcategory==sc.id }}>{{ sc.name }}</option>{% endfor %}
+        {% set _ms = my_subcat_ids(user) %}{% for sc in departments[0].subcategories if _ms is none or sc.id in _ms %}<option value="{{ sc.id }}" {{ 'selected' if f_subcategory==sc.id }}>{{ sc.name }}</option>{% endfor %}
       {% endif %}
     </select>
     {% if user.role.value != 'client' %}

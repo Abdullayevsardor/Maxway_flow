@@ -53,7 +53,7 @@
     {% if departments %}<input type="hidden" name="department_id" value="{{ departments[0].id }}">{% endif %}
     <select name="subcategory_id" class="inp" style="width:140px;flex:none;padding:8px 10px" onchange="this.form.submit()">
       <option value="">Подкатегория</option>
-      {% if departments %}{% for s in departments[0].subcategories %}<option value="{{ s.id }}" {{ 'selected' if f_sub==s.id }}>{{ s.name }}</option>{% endfor %}{% endif %}
+      {% if departments %}{% set _ms = my_subcat_ids(user) %}{% for s in departments[0].subcategories if _ms is none or s.id in _ms %}<option value="{{ s.id }}" {{ 'selected' if f_sub==s.id }}>{{ s.name }}</option>{% endfor %}{% endif %}
     </select>
     {% endif %}
     <select name="assignee" class="inp" style="width:125px;flex:none;padding:8px 10px" onchange="this.form.submit()">

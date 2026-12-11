@@ -26,10 +26,10 @@
         <td data-label="Имя"><b>{{ u.full_name }}</b></td>
         <td data-label="Email">{{ u.email }}</td>
         <td data-label="Роль"><span class="tag {{ 'high' if u.role.value=='admin' else ('new' if u.role.value=='executor' else 'on_check') }}">{{ ROLE_LABELS.get(u.role.value) }}</span></td>
-        <td data-label="Категория">{% if u.department %}{{ u.department.name }}{% else %}—{% endif %}</td>
+        <td data-label="Категория">{% if u.department %}{{ u.department.name }}{% set _us = u.subcategories|selectattr('department_id','equalto',u.department_id)|list %}{% if _us %}<div style="font-size:12px;color:#94a3b8;margin-top:3px">↳ {{ _us|map(attribute='name')|join(' · ') }}</div>{% endif %}{% else %}—{% endif %}</td>
         <td data-label="" style="text-align:right;white-space:nowrap">
           <button class="btn btn-light" style="padding:7px 12px"
-            onclick='editUser({{ {"id":u.id,"full_name":u.full_name,"email":u.email,"role":u.role.value,"department_id":u.department_id or "","phone":u.phone or "","telegram_chat_id":u.telegram_chat_id or "","kpp_branch_ids":u.visible_branches|map(attribute="id")|list}|tojson }}, { {% for k,l,s in PERMISSION_DEFS %}{{ k|tojson }}: {{ can(u,k)|tojson }}{{ "," if not loop.last }}{% endfor %} })'>✏ Изменить</button>
+            onclick='editUser({{ {"id":u.id,"full_name":u.full_name,"email":u.email,"role":u.role.value,"department_id":u.department_id or "","phone":u.phone or "","telegram_chat_id":u.telegram_chat_id or "","kpp_branch_ids":u.visible_branches|map(attribute="id")|list,"subcategory_ids":u.subcategories|map(attribute="id")|list}|tojson }}, { {% for k,l,s in PERMISSION_DEFS %}{{ k|tojson }}: {{ can(u,k)|tojson }}{{ "," if not loop.last }}{% endfor %} })'>✏ Изменить</button>
           {% if is_protected_user(u) %}
           <span class="btn btn-light" style="padding:7px 12px;color:#94a3b8;cursor:default"
                 title="Главный администратор — удаление запрещено">Защищён</span>
@@ -172,9 +172,13 @@
         <div class="field" style="flex:1"><label>Роль</label>
           <select name="role" onchange="toggleKpp(this)"><option value="executor">Исполнитель</option><option value="manager">Менеджер</option><option value="admin">Админ</option><option value="viewer">Просмотр</option><option value="kpp">КПП</option><option value="client">Заказчик</option></select></div>
         <div class="field deptfield" style="flex:1"><label>Категория</label>
-          <select name="department_id"><option value="">— нет —</option>
+          <select name="department_id" onchange="subcatRefresh(this.closest('.modal'))"><option value="">— нет —</option>
             {% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}
           </select></div>
+      </div>
+      <div class="field subcatbox" style="display:none">
+        <label>Подкатегория <span style="color:#94a3b8;font-weight:400">(видит заявки только отмеченных; пусто — все подкатегории)</span></label>
+        <div class="subcatList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 14px;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:12px"></div>
       </div>
       <div class="field kppbox" id="kppBox" style="display:none">
         <label>Филиалы для КПП <span style="color:#94a3b8;font-weight:400">(какие видит)</span></label>
@@ -233,9 +237,13 @@
       <div class="field"><label>Telegram chat ID (для уведомлений бота)</label>
         <input type="text" name="telegram_chat_id" id="u_telegram_chat_id" placeholder="напр. 123456789"></div>
       <div class="field deptfield"><label>Категория</label>
-        <select name="department_id" id="u_department_id"><option value="">— нет —</option>
+        <select name="department_id" id="u_department_id" onchange="subcatRefresh(this.closest('.modal'))"><option value="">— нет —</option>
           {% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}
         </select></div>
+      <div class="field subcatbox" style="display:none">
+        <label>Подкатегория <span style="color:#94a3b8;font-weight:400">(видит заявки только отмеченных; пусто — все подкатегории)</span></label>
+        <div class="subcatList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 14px;max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:12px"></div>
+      </div>
       <div class="field"><label>Новый пароль <span style="color:#94a3b8;font-weight:400">(оставьте пустым, чтобы не менять)</span></label>
         <input type="text" name="password" id="u_password" placeholder="••••••••" autocomplete="new-password"></div>
 
@@ -415,6 +423,33 @@
     var df = modal.querySelector('.deptfield');
     if(kb) kb.style.display = isKpp ? 'block':'none';
     if(df) df.style.display = isKpp ? 'none':'';
+    subcatRefresh(modal);
+  }
+  // kategoriya -> podkategoriyalar (foydalanuvchiga podkategoriya biriktirish)
+  var DEP_SUBS = {{ dep_subs|tojson }};
+  function subcatRefresh(modal, checked){
+    var box = modal.querySelector('.subcatbox');
+    if(!box) return;
+    var list = box.querySelector('.subcatList');
+    var keep = checked ? checked.map(String) : Array.prototype.map.call(
+      list.querySelectorAll('input:checked'), function(cb){ return cb.value; });
+    var dep = modal.querySelector('select[name="department_id"]').value;
+    var role = modal.querySelector('select[name="role"]').value;
+    var subs = DEP_SUBS[dep] || [];
+    var allowed = ['admin','manager','executor'].indexOf(role) >= 0;
+    list.innerHTML = '';
+    subs.forEach(function(s){
+      var lb = document.createElement('label');
+      lb.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:14px;padding:4px 0;cursor:pointer';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.name = 'subcategory_ids'; cb.value = s.id;
+      cb.style.cssText = 'width:16px;height:16px;flex:none';
+      cb.checked = keep.indexOf(String(s.id)) >= 0;
+      var sp = document.createElement('span'); sp.textContent = s.name;
+      lb.appendChild(cb); lb.appendChild(sp); list.appendChild(lb);
+    });
+    box.style.display = (allowed && subs.length) ? 'block' : 'none';
+    if(!(allowed && subs.length)) list.innerHTML = '';
   }
   function editUser(d, perms){
     document.getElementById('userEditForm').action='/admin/users/'+d.id+'/edit';
@@ -431,6 +466,7 @@
       cb.checked = ids.indexOf(cb.value)>=0;
     });
     toggleKpp(document.getElementById('u_role'));
+    subcatRefresh(document.getElementById('u_role').closest('.modal'), d.subcategory_ids || []);
     // ruxsatlar
     perms = perms || {};
     document.querySelectorAll('.u_perm').forEach(function(cb){

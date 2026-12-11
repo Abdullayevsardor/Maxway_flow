@@ -92,6 +92,10 @@ class User(Base):
     department = relationship("Department", back_populates="users")
     branch = relationship("Branch")
     visible_branches = relationship("Branch", secondary="kpp_branches")
+    # admin belgilagan podkategoriyalar: bo'sh — kategoriyadagi barcha zayavkalar,
+    # aks holda xodim faqat shu podkategoriyalardagi zayavkalarni ko'radi
+    subcategories = relationship("Subcategory", secondary="user_subcategories",
+                                 order_by="Subcategory.name")
     perms = Column(Text, nullable=True)   # admin belgilagan ruxsatlar (JSON), null = rol bo'yicha
     created_requests = relationship(
         "Request", back_populates="creator", foreign_keys="Request.created_by")
@@ -104,6 +108,15 @@ kpp_branches = Table(
     "kpp_branches", Base.metadata,
     Column("user_id", Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
     Column("branch_id", Integer, ForeignKey("branches.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+# xodimga biriktirilgan podkategoriyalar (many-to-many)
+user_subcategories = Table(
+    "user_subcategories", Base.metadata,
+    Column("user_id", Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("subcategory_id", Integer, ForeignKey("subcategories.id", ondelete="CASCADE"),
+           primary_key=True),
 )
 
 

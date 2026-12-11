@@ -428,7 +428,34 @@ def base_requests(db: Session, user):
         q = q.filter(models.Request.branch_id.in_(ids if ids else [-1]))
     elif user.role in (Role.admin, Role.manager, Role.executor) and user.department_id:
         q = q.filter(models.Request.department_id == user.department_id)
+        sub_ids = user_subcat_ids(user)
+        if sub_ids is not None:
+            q = q.filter(models.Request.subcategory_id.in_(sub_ids))
     return q
+
+
+def user_subcat_ids(user):
+    """Xodimga admin biriktirgan podkategoriyalar.
+
+    None — cheklov yo'q (kategoriyadagi barcha zayavkalar). Cheklov faqat
+    bo'limga biriktirilgan admin/menejer/ijrochiga ta'sir qiladi va faqat
+    o'z bo'limiga tegishli podkategoriyalar hisobga olinadi."""
+    if user is None or not user.department_id \
+            or user.role not in (Role.admin, Role.manager, Role.executor):
+        return None
+    ids = [s.id for s in user.subcategories if s.department_id == user.department_id]
+    return ids or None
+
+
+def can_see_request(user, r) -> bool:
+    """Bo'lim va podkategoriya bo'yicha xodim zayavkani ko'ra oladimi."""
+    if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id \
+            and r.department_id != user.department_id:
+        return False
+    sub_ids = user_subcat_ids(user)
+    if sub_ids is not None and r.subcategory_id not in sub_ids:
+        return False
+    return True
 
 
 def scoped_executors(db: Session, user):
@@ -625,8 +652,10 @@ def dashboard(request: Request, db: Session = Depends(get_db),
 
     # bo'lim -> podkategoriyalar (dinamik filtr uchun)
     subcats_map = {}
+    _my_subs = user_subcat_ids(user)
     for d in scoped_departments(db, user):
-        subcats_map[d.id] = [{"id": s.id, "name": s.name} for s in d.subcategories]
+        subcats_map[d.id] = [{"id": s.id, "name": s.name} for s in d.subcategories
+                             if _my_subs is None or s.id in _my_subs]
     # zakazchiklar ro'yxati (datalist uchun)
     customers = [c[0] for c in base_requests(db, user).with_entities(models.Request.customer_name)
                  .filter(models.Request.customer_name != "").distinct().all() if c[0]]
@@ -760,9 +789,9 @@ def request_detail(req_id: int, request: Request, ok: str = "", err: str = "",
         raise HTTPException(404, "Заявка не найдена")
     if user.role == Role.client and r.branch_id != user.user_branch_id:
         return RedirectResponse("/requests", 302)
-    # bo'limga biriktirilgan admin/menejer/ijrochi boshqa bo'lim zayavkasini ko'rolmaydi
-    if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id \
-            and r.department_id != user.department_id:
+    # bo'limga biriktirilgan admin/menejer/ijrochi boshqa bo'lim (yoki o'ziga
+    # biriktirilmagan podkategoriya) zayavkasini ko'rolmaydi
+    if not can_see_request(user, r):
         return RedirectResponse("/requests", 302)
     # «Перевести в другой отдел» uchun BARCHA kategoriyalar kerak —
     # scoped_departments faqat o'z bo'limini qaytaradi, u bu yerda yaramaydi
@@ -802,7 +831,8 @@ def request_notify_again(req_id: int, request: Request, db: Session = Depends(ge
     url = f"{get_app_url()}/requests/{r.id}"
     yuborildi, xatolar, chatsiz = 0, [], 0
     korilgan = set()
-    for u in category_notify_users(db, r.department_id, r.created_by):
+    for u in category_notify_users(db, r.department_id, r.created_by,
+                                     r.subcategory_id, check_subcat=True):
         cid = (u.telegram_chat_id or "").strip()
         if not cid:
             chatsiz += 1
@@ -910,7 +940,8 @@ def create_request(request: Request, title: str = Form(...), description: str = 
     return RedirectResponse(f"/requests/{r.id}", 302)
 
 
-def category_notify_users(db: Session, department_id, exclude_user_id=None):
+def category_notify_users(db: Session, department_id, exclude_user_id=None,
+                          subcategory_id=None, check_subcat=False):
     """Zayavka ochilganda kimga xabar ketishi.
 
     Bitta manba: xabar yuboruvchi ham, /api/request-notify-preview tashxisi ham
@@ -924,7 +955,13 @@ def category_notify_users(db: Session, department_id, exclude_user_id=None):
     )
     if exclude_user_id is not None:
         q = q.filter(models.User.id != exclude_user_id)
-    return q.all()
+    users = q.all()
+    if check_subcat:
+        # podkategoriyaga biriktirilgan xodim faqat o'z podkategoriyasi zayavkasi
+        # haqida xabar oladi
+        users = [u for u in users
+                 if (ids := user_subcat_ids(u)) is None or subcategory_id in ids]
+    return users
 
 
 def category_tg_text(r: models.Request) -> str:
@@ -943,7 +980,8 @@ def category_tg_text(r: models.Request) -> str:
 def notify_category(db: Session, r: models.Request):
     """Zayavка kategoriyasidagi xodimlarга va adminларга bildirishnoma (sayt + Telegram)."""
     dep = r.department
-    recipients = category_notify_users(db, r.department_id, r.created_by)
+    recipients = category_notify_users(db, r.department_id, r.created_by,
+                                     r.subcategory_id, check_subcat=True)
     seen = set()
     link = f"/requests/{r.id}"
     tg_text = category_tg_text(r)
@@ -995,7 +1033,8 @@ def notify_category_moved(db: Session, r: models.Request, old_dep_name: str,
     site_text = (f"Заявка «{r.title}» переведена в категорию "
                  f"{dep.name if dep else 'без категории'}")[:300]
     seen, chat_ids = set(), []
-    for u in category_notify_users(db, r.department_id, actor.id if actor else None):
+    for u in category_notify_users(db, r.department_id, actor.id if actor else None,
+                                   r.subcategory_id, check_subcat=True):
         if u.id in seen:
             continue
         seen.add(u.id)
@@ -1025,9 +1064,8 @@ def move_request(req_id: int, request: Request, department_id: int = Form(...),
     r = db.get(models.Request, req_id)
     if not r:
         raise HTTPException(404, "Заявка не найдена")
-    # bo'limga biriktirilgan xodim faqat O'Z bo'limi zayavkasini o'tkazadi
-    if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id \
-            and r.department_id != user.department_id:
+    # bo'limga biriktirilgan xodim faqat O'ZI ko'radigan zayavkani o'tkazadi
+    if not can_see_request(user, r):
         return RedirectResponse("/requests", 302)
     dep = db.get(models.Department, department_id)
     if not dep:
@@ -1062,8 +1100,7 @@ def move_request(req_id: int, request: Request, department_id: int = Form(...),
     msg = urllib.parse.quote(f"Заявка переведена в категорию «{dep.name}»")
     # o'tkazilgandan keyin zayavka boshqa bo'limda — bo'limga biriktirilgan
     # xodim uni ko'rolmaydi, shuning uchun ro'yxat sahifasiga xabar bilan qaytamiz
-    if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id \
-            and user.department_id != dep.id:
+    if not can_see_request(user, r):
         return RedirectResponse(f"/requests?ok={msg}", 302)
     return RedirectResponse(f"/requests/{req_id}?ok={msg}", 302)
 
@@ -1077,6 +1114,7 @@ def api_notifications(request: Request, db: Session = Depends(get_db)):
         .order_by(models.Notification.created_at.desc()).limit(50).all()
     # bo'limga biriktirilgan foydalanuvchi faqat o'z bo'limi zayavkalariga oid xabarlarni ko'radi
     if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id:
+        # podkategoriya cheklovi ham hisobga olinadi (can_see_request)
         kept = []
         for n in items:
             ok = True
@@ -1084,7 +1122,7 @@ def api_notifications(request: Request, db: Session = Depends(get_db)):
                 try:
                     rid = int(n.link.rsplit("/", 1)[1])
                     req = db.get(models.Request, rid)
-                    if req and req.department_id != user.department_id:
+                    if req and not can_see_request(user, req):
                         ok = False
                 except (ValueError, IndexError):
                     pass
@@ -1125,7 +1163,7 @@ def assign_request(req_id: int, request: Request, assigned_to: int = Form(...),
     if r:
         # bo'limga biriktirilgan admin/menejer faqat o'z bo'limida ish qiladi
         if user.role in (Role.admin, Role.manager, Role.executor) and user.department_id:
-            if r.department_id != user.department_id:
+            if not can_see_request(user, r):
                 return RedirectResponse("/requests", 302)
             assignee_chk = db.get(models.User, assigned_to)
             if not assignee_chk or assignee_chk.department_id != user.department_id:
@@ -1630,6 +1668,7 @@ def departments_delete(dep_id: int, request: Request, db: Session = Depends(get_
     if d:
         db.query(models.User).filter(models.User.department_id == dep_id)\
             .update({models.User.department_id: None}, synchronize_session=False)
+        _drop_user_subcats(db, [sc.id for sc in d.subcategories])
         for r in db.query(models.Request).filter(models.Request.department_id == dep_id).all():
             db.query(models.Notification).filter(
                 models.Notification.link == f"/requests/{r.id}").delete(synchronize_session=False)
@@ -1666,6 +1705,8 @@ def admin_page(request: Request, ok: str = "", err: str = "",
         "request": request, "user": user, "active": "admin",
         "users": db.query(models.User).order_by(models.User.full_name).all(),
         "departments": db.query(models.Department).all(),
+        "dep_subs": {str(d.id): [{"id": sc.id, "name": sc.name} for sc in d.subcategories]
+                     for d in db.query(models.Department).all()},
         "branches": db.query(models.Branch).order_by(models.Branch.name).all(),
         "req_counts": req_counts, "branch_logins": branch_logins,
         "branch_stats": branch_stats,
@@ -1679,6 +1720,7 @@ def admin_user_create(request: Request, full_name: str = Form(...), email: str =
                       password: str = Form("12345678"), role: str = Form("executor"),
                       department_id: Optional[int] = Form(None), phone: str = Form(""),
                       telegram_chat_id: str = Form(""), kpp_branch_ids: List[int] = Form([]),
+                      subcategory_ids: List[int] = Form([]),
                       perms: List[str] = Form([]),
                       db: Session = Depends(get_db)):
     user = current_user(request, db)
@@ -1696,12 +1738,32 @@ def admin_user_create(request: Request, full_name: str = Form(...), email: str =
         if role == "kpp" and kpp_branch_ids:
             nu.visible_branches = db.query(models.Branch).filter(
                 models.Branch.id.in_(kpp_branch_ids)).all()
+        nu.subcategories = _pick_subcats(db, role, department_id, subcategory_ids)
         # ruxsatlar belgilangan bo'lsa — aniq yozamiz; aks holda null (rol bo'yicha)
         if perms:
             nu.perms = json.dumps({k: (k in perms) for k in PERMISSION_KEYS})
         db.add(nu)
         db.commit()
     return RedirectResponse("/admin", 302)
+
+
+def _drop_user_subcats(db: Session, sub_ids):
+    """O'chirilayotgan podkategoriyalarning xodimlarga bog'lanishini tozalaydi
+    (SQLite'da ON DELETE CASCADE ishlamaydi)."""
+    if sub_ids:
+        db.execute(models.user_subcategories.delete().where(
+            models.user_subcategories.c.subcategory_id.in_(sub_ids)))
+
+
+def _pick_subcats(db: Session, role: str, department_id, subcategory_ids):
+    """Formadan kelgan podkategoriyalar — faqat tanlangan kategoriyaga
+    tegishlilari va faqat admin/menejer/ijrochi uchun saqlanadi."""
+    if not department_id or not subcategory_ids \
+            or role not in ("admin", "manager", "executor"):
+        return []
+    return db.query(models.Subcategory).filter(
+        models.Subcategory.id.in_(subcategory_ids),
+        models.Subcategory.department_id == department_id).all()
 
 
 def _purge_user(db: Session, p) -> dict:
@@ -1717,6 +1779,8 @@ def _purge_user(db: Session, p) -> dict:
         models.request_assignees.c.user_id == uid))
     db.execute(models.kpp_branches.delete().where(
         models.kpp_branches.c.user_id == uid))
+    db.execute(models.user_subcategories.delete().where(
+        models.user_subcategories.c.user_id == uid))
     # stop-list yozuvlaridagi ishoralar bo'shatiladi (yozuvlar saqlanadi)
     for col in (models.StopEntry.created_by, models.StopEntry.updated_by,
                 models.StopEntry.confirmed_by):
@@ -1818,6 +1882,7 @@ def admin_user_edit(uid: int, request: Request, full_name: str = Form(...),
                     department_id: Optional[int] = Form(None),
                     phone: str = Form(""), telegram_chat_id: str = Form(""),
                     password: str = Form(""), kpp_branch_ids: List[int] = Form([]),
+                    subcategory_ids: List[int] = Form([]),
                     perms: List[str] = Form([]), db: Session = Depends(get_db)):
     user = current_user(request, db)
     if not user or user.role != Role.admin:
@@ -1842,6 +1907,7 @@ def admin_user_edit(uid: int, request: Request, full_name: str = Form(...),
                 models.Branch.id.in_(kpp_branch_ids)).all() if kpp_branch_ids else []
         else:
             p.visible_branches = []
+        p.subcategories = _pick_subcats(db, role, p.department_id, subcategory_ids)
         # parol — faqat kiritilgan bo'lsa o'zgartiramiz
         if password.strip():
             p.hashed_password = auth.hash_password(password.strip())
@@ -1937,6 +2003,7 @@ def admin_cat_delete(dep_id: int, request: Request, db: Session = Depends(get_db
     if d:
         db.query(models.User).filter(models.User.department_id == dep_id)\
             .update({models.User.department_id: None}, synchronize_session=False)
+        _drop_user_subcats(db, [sc.id for sc in d.subcategories])
         for r in db.query(models.Request).filter(models.Request.department_id == dep_id).all():
             for att in r.attachments:
                 try:
@@ -1964,18 +2031,27 @@ def admin_cat_edit(dep_id: int, request: Request, name: str = Form(...),
         d.name = name.strip()
         d.icon = icon.strip() or "🗂️"
         d.color = color
-        # podkategoriyalarni qayta yozamiz (avval заявкалардаги ishorani bo'shatamiz)
-        old_ids = [s.id for s in db.query(models.Subcategory).filter(
-            models.Subcategory.department_id == dep_id).all()]
-        if old_ids:
-            db.query(models.Request).filter(
-                models.Request.subcategory_id.in_(old_ids)).update(
-                {models.Request.subcategory_id: None}, synchronize_session=False)
-        db.query(models.Subcategory).filter(
-            models.Subcategory.department_id == dep_id).delete()
+        # podkategoriyalarni sinxronlaymiz: nomi qolganlari (va ularning id'si)
+        # saqlanadi — zayavkalar va xodimlarga biriktirilganlari yo'qolmaydi;
+        # ro'yxatdan olib tashlanganlari o'chiriladi, yangilari qo'shiladi
+        wanted = []
         for line in subcategories.splitlines():
             nm = line.strip()
-            if nm:
+            if nm and nm not in wanted:
+                wanted.append(nm)
+        existing = db.query(models.Subcategory).filter(
+            models.Subcategory.department_id == dep_id).all()
+        have = {s.name: s for s in existing}
+        gone_ids = [s.id for s in existing if s.name not in wanted]
+        if gone_ids:
+            db.query(models.Request).filter(
+                models.Request.subcategory_id.in_(gone_ids)).update(
+                {models.Request.subcategory_id: None}, synchronize_session=False)
+            _drop_user_subcats(db, gone_ids)
+            db.query(models.Subcategory).filter(
+                models.Subcategory.id.in_(gone_ids)).delete(synchronize_session=False)
+        for nm in wanted:
+            if nm not in have:
                 db.add(models.Subcategory(name=nm, department_id=dep_id))
         db.commit()
     return RedirectResponse("/admin", 302)
@@ -2229,6 +2305,7 @@ def has_perm(user, key):
 
 # shablonlarда `can(user, 'create_request')` sifatida ishlatiladi
 templates.env.globals["can"] = has_perm
+templates.env.globals["my_subcat_ids"] = user_subcat_ids
 templates.env.globals["actor_label"] = actor_label
 templates.env.globals["is_protected_user"] = is_protected_user
 templates.env.globals["PERMISSION_DEFS"] = PERMISSION_DEFS
