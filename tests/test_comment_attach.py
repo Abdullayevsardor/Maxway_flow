@@ -13,27 +13,8 @@ from app import models
 
 
 @pytest.fixture(autouse=True)
-def tg(monkeypatch):
-    """Telegram'ni ushlaymiz: matnlar va yuborilgan fayllar (fon oqimisiz)."""
-    sent = {"text": [], "media": []}
-    monkeypatch.setattr(main, "send_telegram",
-                        lambda cid, text, **kw: sent["text"].append((cid, text)))
-    monkeypatch.setattr(main, "_send_media_async",
-                        lambda ids, files, caption="", token="":
-                        sent["media"].extend((c, list(files), caption) for c in ids if c))
-    return sent
-
-
-@pytest.fixture
-def branch_tg(db, seed):
-    """Zayavka bergan filial telegramga ulangan."""
-    u = seed["branch"]
-    old = u.telegram_chat_id
-    u.telegram_chat_id = "777"
-    db.commit()
-    yield "777"
-    u.telegram_chat_id = old
-    db.commit()
+def no_tg(monkeypatch):
+    monkeypatch.setattr(main, "send_telegram", lambda *a, **kw: None)
 
 
 @pytest.fixture
@@ -133,22 +114,9 @@ def test_izoh_ochirilsa_fayl_ham_ochadi(client, db, seed, executor, req):
     assert not os.path.exists(path)
 
 
-def test_izoh_fayllari_zayavka_egasiga_telegramda(client, db, executor, req, tg, branch_tg):
-    login(client, executor).post(
-        f"/requests/{req.id}/comment", data={"text": "Вот фото"},
-        files=[("files", ("f.jpg", b"\xff\xd8 fake", "image/jpeg")),
-               ("files", ("v.mp4", b"\x00\x00 fake", "video/mp4"))],
-        follow_redirects=False)
-    assert any(cid == "777" for cid, _ in tg["text"])
-    assert len(tg["media"]) == 1
-    cid, files, _cap = tg["media"][0]
-    assert cid == "777"
-    assert sorted(k for k, _, _ in files) == ["image", "video"]
-    for _, path, _ in files:
-        assert os.path.exists(path)
-
-
-def test_reshenie_foto_video_zayavka_egasiga(client, db, executor, req, tg, branch_tg):
+def test_reshenie_foto_video_saytda_zayavka_egasiga(client, db, seed, executor, req):
+    """Ijrochi yuborgan foto/video zayavka bergan filialga SAYTda ko'rinadi
+    va unga sayt bildirishnomasi keladi."""
     req.assignees.append(executor)
     req.status = models.Status.in_progress
     db.commit()
@@ -158,27 +126,30 @@ def test_reshenie_foto_video_zayavka_egasiga(client, db, executor, req, tg, bran
                ("videos", ("done.mp4", b"\x00 fake", "video/mp4"))],
         follow_redirects=False)
     assert resp.status_code == 302
-    assert len(tg["media"]) == 1
-    cid, files, cap = tg["media"][0]
-    assert cid == "777" and "Решение" in cap
-    assert [k for k, _, _ in files] == ["image", "video"]
     db.expire_all()
-    assert db.get(models.Request, req.id).status == models.Status.done
+    atts = db.query(models.Attachment).filter(models.Attachment.request_id == req.id,
+                                              models.Attachment.stage == "solution").all()
+    assert sorted(a.kind for a in atts) == ["image", "video"]
+    # filial (zayavka egasi) sahifani ochadi — rasm ham, video ham bor
+    html = login(client, seed["branch"]).get(f"/requests/{req.id}").text
+    assert "Решение — как исправлено" in html
+    for a in atts:
+        assert a.file_path in html
+    # sayt bildirishnomasi
+    n = db.query(models.Notification).filter(
+        models.Notification.user_id == seed["branch"].id,
+        models.Notification.link == f"/requests/{req.id}").one()
+    assert "фото/видео: 2" in n.text
+    api = client.get("/api/notifications").json()
+    assert any(x["link"] == f"/requests/{req.id}" for x in
+               (api.get("items") if isinstance(api, dict) else api) or [])
 
 
-def test_send_telegram_media_hujjatga_qaytadi(monkeypatch, tmp_path):
-    """sendPhoto/sendVideo rad etsa — sendDocument bilan qayta urinadi."""
-    import io
-    import urllib.error
-    f = tmp_path / "x.jpg"
-    f.write_bytes(b"123")
-    calls = []
-
-    def fake(token, method, field, chat_id, path, filename, caption=""):
-        calls.append(method)
-        if method == "sendPhoto":
-            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b"{}"))
-
-    monkeypatch.setattr(main, "_tg_upload", fake)
-    main.send_telegram_media("1", [("image", str(f), "x.jpg")], token="T")
-    assert calls == ["sendPhoto", "sendDocument"]
+def test_izoh_fayli_filialga_saytda_korinadi(client, db, seed, executor, req):
+    login(client, executor).post(
+        f"/requests/{req.id}/comment", data={"text": "Вот видео"},
+        files=[("files", ("v.mp4", b"\x00 fake", "video/mp4"))],
+        follow_redirects=False)
+    att = _files(req.id, db)[0]
+    html = login(client, seed["branch"]).get(f"/requests/{req.id}").text
+    assert att.file_path in html and "<video" in html
