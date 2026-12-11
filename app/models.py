@@ -219,8 +219,12 @@ class Attachment(Base):
     id = Column(Integer, primary_key=True, index=True)
     request_id = Column(Integer, ForeignKey("requests.id"), nullable=False)
     file_path = Column(String(255), nullable=False)
-    kind = Column(String(10), default="image")   # image | video
-    stage = Column(String(10), default="request")  # request (muammo) | solution (yechim)
+    kind = Column(String(10), default="image")   # image | video | file
+    stage = Column(String(10), default="request")  # request (muammo) | solution (yechim) | comment
+    # stage == "comment" bo'lsa — qaysi izohga biriktirilgani (FK'siz: izoh o'chirilganda
+    # fayllar /comments/{id}/delete ichida qo'lda o'chiriladi)
+    comment_id = Column(Integer, nullable=True, index=True)
+    orig_name = Column(String(255), nullable=True)   # foydalanuvchi yuklagan asl fayl nomi
     created_at = Column(DateTime, default=tashkent_now)
 
     request = relationship("Request", back_populates="attachments")

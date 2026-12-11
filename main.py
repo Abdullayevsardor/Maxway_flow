@@ -52,7 +52,9 @@ def _ensure_columns():
               ("branches", "work_from", "VARCHAR(5) DEFAULT ''"),
               ("branches", "work_to", "VARCHAR(5) DEFAULT ''"),
               ("users", "perms", "TEXT"),
-              ("requests", "dep_number", "INTEGER")]
+              ("requests", "dep_number", "INTEGER"),
+              ("attachments", "comment_id", "INTEGER"),
+              ("attachments", "orig_name", "VARCHAR(255)")]
     try:
         insp = sa_inspect(engine)
         tables = insp.get_table_names()
@@ -1239,29 +1241,78 @@ def change_status(req_id: int, request: Request, status: str = Form(...),
     return RedirectResponse(ref, 302)
 
 
+COMMENT_IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif")
+COMMENT_VID_EXT = (".mp4", ".mov", ".webm", ".avi", ".mkv", ".m4v", ".3gp")
+COMMENT_DOC_EXT = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".xlsm", ".csv",
+                   ".ppt", ".pptx", ".txt", ".zip", ".rar")
+COMMENT_MAX_BYTES = 50 * 1024 * 1024   # bitta fayl — 50 MB gacha
+
+
+def _comment_file_kind(filename: str):
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext in COMMENT_IMG_EXT:
+        return "image", ext
+    if ext in COMMENT_VID_EXT:
+        return "video", ext
+    if ext in COMMENT_DOC_EXT:
+        return "file", ext
+    return None, ext
+
+
 @app.post("/requests/{req_id}/comment")
-def add_comment(req_id: int, request: Request, text: str = Form(...),
+def add_comment(req_id: int, request: Request, text: str = Form(""),
+                files: List[UploadFile] = File([]),
                 db: Session = Depends(get_db)):
+    """Izoh + ixtiyoriy rasm/video/fayl (ijrochi, menejer, admin, filial)."""
     user = current_user(request, db)
     if not user or user.role in (Role.viewer, Role.kpp):
         return RedirectResponse("/login", 302)
     r = db.get(models.Request, req_id)
-    if r and text.strip():
-        db.add(models.Comment(request_id=req_id, user_id=user.id, text=text.strip()))
+    if not r:
+        return RedirectResponse("/requests", 302)
+    uploads = []
+    for up in files or []:
+        if not up or not up.filename:
+            continue
+        kind, ext = _comment_file_kind(up.filename)
+        if not kind:
+            continue
+        data = up.file.read(COMMENT_MAX_BYTES + 1)
+        if not data or len(data) > COMMENT_MAX_BYTES:
+            continue
+        uploads.append((kind, ext, os.path.basename(up.filename)[:255], data))
+    text = (text or "").strip()
+    if not text and not uploads:
+        return RedirectResponse(f"/requests/{req_id}", 302)
+    c = models.Comment(request_id=req_id, user_id=user.id,
+                       text=text or f"📎 Вложения: {len(uploads)}")
+    db.add(c)
+    db.flush()
+    if uploads:
+        os.makedirs(os.path.join("static", "uploads", "requests"), exist_ok=True)
+        for i, (kind, ext, orig, data) in enumerate(uploads):
+            fname = f"req_{r.id}_c{c.id}_{i}{ext}"
+            with open(os.path.join("static", "uploads", "requests", fname), "wb") as fh:
+                fh.write(data)
+            db.add(models.Attachment(request_id=r.id, comment_id=c.id, stage="comment",
+                   file_path=f"/static/uploads/requests/{fname}", kind=kind,
+                   orig_name=orig))
+    db.commit()
+    # zayavка egasiga bildirishnoma (boshqa odam izoh yozsa)
+    if r.created_by and r.created_by != user.id:
+        link = f"/requests/{r.id}"
+        short = text[:60] if text else f"📎 {len(uploads)} файл(ов)"
+        db.add(models.Notification(user_id=r.created_by,
+               text=f"Новый комментарий к «{r.title}»: {short}", link=link,
+               from_name=display_name(user)))
         db.commit()
-        # zayavка egasiga bildirishnoma (boshqa odam izoh yozsa)
-        if r.created_by and r.created_by != user.id:
-            link = f"/requests/{r.id}"
-            db.add(models.Notification(user_id=r.created_by,
-                   text=f"Новый комментарий к «{r.title}»: {text.strip()[:60]}", link=link,
-                   from_name=display_name(user)))
-            db.commit()
-            creator = db.get(models.User, r.created_by)
-            tg_text = (f"💬 <b>Новый комментарий — MAXWAY</b>\n\n"
-                       f"📌 <b>{r.title}</b>\n"
-                       f"👤 {user.full_name}:\n{text.strip()}")
-            for cid in branch_chat_ids(db, r, creator):
-                send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
+        creator = db.get(models.User, r.created_by)
+        tg_text = (f"💬 <b>Новый комментарий — MAXWAY</b>\n\n"
+                   f"📌 <b>{r.title}</b>\n"
+                   f"👤 {user.full_name}:\n{text}"
+                   + (f"\n📎 Вложений: {len(uploads)}" if uploads else ""))
+        for cid in branch_chat_ids(db, r, creator):
+            send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 
@@ -1329,6 +1380,17 @@ def delete_comment(cid: int, request: Request, db: Session = Depends(get_db)):
     c = db.get(models.Comment, cid)
     if c and (user.role in (Role.admin, Role.manager) or c.user_id == user.id):
         rid = c.request_id
+        # izohga biriktirilgan fayllar ham o'chadi
+        atts = db.query(models.Attachment).filter(
+            models.Attachment.comment_id == c.id).all()
+        for att in atts:
+            try:
+                fp = att.file_path.lstrip("/")
+                if os.path.exists(fp):
+                    os.remove(fp)
+            except Exception:
+                pass
+            db.delete(att)
         db.delete(c); db.commit()
         return RedirectResponse(f"/requests/{rid}", 302)
     return RedirectResponse("/requests", 302)

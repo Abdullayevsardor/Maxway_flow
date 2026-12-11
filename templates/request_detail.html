@@ -167,6 +167,21 @@
           <div>
             <div><b>{{ dname(c.user) }}</b> <span style="color:#94a3b8;font-size:12px">{{ c.created_at.strftime('%d.%m.%Y %H:%M') }}</span></div>
             <div style="color:#475569;margin-top:2px">{{ c.text }}</div>
+            {% set c_atts = r.attachments|selectattr('comment_id','equalto',c.id)|list %}
+            {% if c_atts %}
+            <div class="attach-grid" style="margin-top:8px">
+              {% for a in c_atts %}
+                {% if a.kind == 'video' %}
+                <video src="{{ a.file_path }}" controls class="attach"></video>
+                {% elif a.kind == 'image' %}
+                <a href="{{ a.file_path }}" target="_blank"><img src="{{ a.file_path }}" class="attach"></a>
+                {% else %}
+                <a href="{{ a.file_path }}" target="_blank" download="{{ a.orig_name or '' }}" class="btn btn-light"
+                   style="margin:0;font-size:13px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 {{ a.orig_name or a.file_path.rsplit('/',1)[-1] }}</a>
+                {% endif %}
+              {% endfor %}
+            </div>
+            {% endif %}
           </div>
           {% if user.role.value in ['admin','manager'] or (c.user and c.user.id == user.id) %}
           <form method="post" action="/comments/{{ c.id }}/delete"
@@ -179,12 +194,31 @@
         <p style="color:#94a3b8">Комментариев нет</p>
         {% endfor %}
         {% if user.role.value != 'viewer' %}
-        <form method="post" action="/requests/{{ r.id }}/comment" style="margin-top:16px">
-          <textarea name="text" class="inp" style="width:100%;min-height:70px;padding:12px" placeholder="Напишите комментарий..." required></textarea>
-          <div style="text-align:right;margin-top:10px">
+        <form method="post" action="/requests/{{ r.id }}/comment" enctype="multipart/form-data"
+              onsubmit="return cmtValidate()" style="margin-top:16px">
+          <textarea name="text" id="cmtText" class="inp" style="width:100%;min-height:70px;padding:12px" placeholder="Напишите комментарий..."></textarea>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-top:10px">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+              <label class="btn btn-light" style="margin:0;cursor:pointer">📷 Фото
+                <input type="file" name="files" id="cmtPInp" accept="image/*" multiple
+                       style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden" onchange="solCnt(this,'cmtP')"></label>
+              <label class="btn btn-light" style="margin:0;cursor:pointer">📎 Файл
+                <input type="file" name="files" id="cmtFInp" multiple
+                       accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.ppt,.pptx,.txt,.zip,.rar"
+                       style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden" onchange="solCnt(this,'cmtF')"></label>
+              <span id="cmtP" class="upload-cnt"></span><span id="cmtF" class="upload-cnt"></span>
+            </div>
             <button type="submit" class="btn btn-blue">➤ Отправить</button>
           </div>
         </form>
+        <script>
+          function cmtValidate(){
+            var txt=(document.getElementById('cmtText').value||'').trim();
+            var n=document.getElementById('cmtPInp').files.length+document.getElementById('cmtFInp').files.length;
+            if(!txt && !n){ alert('Напишите комментарий или прикрепите фото/файл.'); return false; }
+            return true;
+          }
+        </script>
         {% endif %}
       </div>
     </div>
