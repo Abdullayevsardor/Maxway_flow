@@ -212,6 +212,9 @@ async def _no_cache(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    elif request.url.path.startswith("/static/fonts/"):
+        # shriftlar o'zgarmaydi — brauzer har sahifada qayta so'ramasin
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 templates = Jinja2Templates(directory="templates")
 print(">>> [MAXWAY] ilova tayyor ✅", flush=True)
@@ -1272,8 +1275,9 @@ def assign_request(req_id: int, request: Request, assigned_to: int = Form(...),
                     f"👤 Заказчик: {r.customer_name or '—'}\n"
                     f"📞 Телефон: {r.customer_phone or '—'}\n"
                     f"⏰ Дедлайн: {r.deadline.strftime('%d.%m.%Y') if r.deadline else '—'}")
-            send_telegram(assignee.telegram_chat_id, text,
-                          button_url=f"{get_app_url()}/requests/{r.id}")
+            # fon oqimida — Telegram sekin javob bersa sahifa qotib qolmasin
+            _send_async([assignee.telegram_chat_id], text,
+                        button_url=f"{get_app_url()}/requests/{r.id}")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 
@@ -1426,8 +1430,9 @@ def add_comment(req_id: int, request: Request, text: str = Form(""),
                    f"📌 <b>{r.title}</b>\n"
                    f"👤 {user.full_name}:\n{text}"
                    + (f"\n📎 Вложений: {len(uploads)}" if uploads else ""))
-        for cid in branch_chat_ids(db, r, creator):
-            send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
+        # fon oqimida — har chat uchun 8 s gacha kutib, sahifa qotib qolmasin
+        _send_async(branch_chat_ids(db, r, creator), tg_text,
+                    button_url=f"{get_app_url()}{link}")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 
@@ -1485,8 +1490,9 @@ def add_solution(req_id: int, request: Request, comment: str = Form(""),
         tg_text = (f"✅ <b>Решение добавлено — MAXWAY</b>\n\n📌 <b>{r.title}</b>\n"
                    f"👤 {user.full_name}"
                    + (f"\n💬 {comment.strip()}" if comment.strip() else ""))
-        for cid in branch_chat_ids(db, r, creator):
-            send_telegram(cid, tg_text, button_url=f"{get_app_url()}{link}")
+        # fon oqimida — har chat uchun 8 s gacha kutib, sahifa qotib qolmasin
+        _send_async(branch_chat_ids(db, r, creator), tg_text,
+                    button_url=f"{get_app_url()}{link}")
     return RedirectResponse(f"/requests/{req_id}", 302)
 
 
