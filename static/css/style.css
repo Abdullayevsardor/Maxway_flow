@@ -861,3 +861,14 @@ img, video, table { max-width: 100%; }
   .head-actions{flex-direction:column;align-items:stretch}
   .head-actions .btn,.head-actions a{text-align:center;justify-content:center}
 }
+
+/* ===== Sahifalar orasidagi o'tish: oq chaqnash o'rniga silliq almashinuv =====
+   Har bir tugma sahifani qayta yuklaydi; brauzer (Chrome/Edge 126+, Safari 18.2+)
+   eski va yangi sahifani qisqa kesishma bilan almashtiradi. Qo'llamaydigan
+   brauzerlar buni e'tiborsiz qoldiradi — ular avvalgidek ishlaydi. */
+@view-transition { navigation: auto; }
+::view-transition-old(root),
+::view-transition-new(root) { animation-duration: 120ms; }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+}
