@@ -29,12 +29,12 @@
     {% endif %}
     {# Xato kategoriyaga tushgan zayavkani to'g'ri kategoriyaga o'tkazish #}
     {% if can(user,'move_request') %}
-    <button class="btn btn-light" onclick="openModal('move')">🔁 В другой отдел</button>
+    <button class="btn btn-light" onclick="openModal('move')">🔁 Перевести в другой отдел</button>
     {% endif %}
     {# Adashib tanlangan podkategoriyani almashtirish — admin va menejer #}
     {% set _other_subs = (subcats_map.get(r.department_id) or [])|rejectattr('id','equalto',r.subcategory_id)|list %}
     {% if can_change_subcategory(user) and _other_subs %}
-    <button class="btn btn-light" onclick="openModal('subcat')">🔁 В другую подкатегорию</button>
+    <button class="btn btn-light" onclick="openModal('subcat')">🔁 Перевести в другую подкатегорию</button>
     {% endif %}
     {% if user.role.value in ['admin','manager'] and r.status.value in ['new','approved','in_progress'] %}
     <button class="btn btn-blue" onclick="openModal('assign')">＋ Назначить исполнителя</button>
