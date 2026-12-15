@@ -208,7 +208,7 @@ def test_tugma_admin_va_menejerga_korinadi(client, db, seed, tech):
     _create(client, seed, "mgr@sc.uz", tech["dep"].id, [], role="manager")
     _create(client, seed, "ex@sc.uz", tech["dep"].id, [], role="executor")
     url = f"/requests/{tech['r_el'].id}"
-    btn = "Перевести в другую подкатегорию"
+    btn = "🔁 В другую подкатегорию"
     assert btn in login(client, seed["admin"]).get(url).text
     assert btn in login(client, _user(db, "mgr@sc.uz")).get(url).text
     assert btn not in login(client, _user(db, "ex@sc.uz")).get(url).text

@@ -9,37 +9,35 @@
 
 <div class="page-head">
   <a href="/requests" class="btn btn-light">← Назад к заявкам</a>
-  <div class="head-actions">
+  <style>
+    /* zayavka sahifasi tepasidagi tugmalar — ixcham, bir qatorda */
+    .rq-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .rq-actions .btn,.rq-actions .inp{padding:7px 12px;font-size:13px;white-space:nowrap;border-radius:9px}
+  </style>
+  <div class="head-actions rq-actions">
     {% if user.role.value in ['admin','manager'] %}
-      <form method="post" action="/requests/{{ r.id }}/status" style="display:flex;gap:8px;align-items:center;margin:0">
+      <form method="post" action="/requests/{{ r.id }}/status" style="display:flex;gap:6px;align-items:center;margin:0">
         <span style="font-size:13px;color:var(--muted)">Статус:</span>
-        <select name="status" onchange="this.form.submit()" class="inp">
+        {# «Отклонена» tanlansa — sabab so'raladi (Отклонить oynasi) #}
+        <select name="status" class="inp" data-cur="{{ r.status.value }}"
+                onchange="if(this.value==='rejected'){this.value=this.dataset.cur;openModal('reject');}else{this.form.submit();}">
           {% for sv,sl in STATUS_LABELS.items() %}
           <option value="{{ sv }}" {{ 'selected' if r.status.value==sv }}>{{ sl }}</option>
           {% endfor %}
         </select>
       </form>
-      {% if r.status.value in ['new','rejected'] %}
-      <form method="post" action="/requests/{{ r.id }}/status" style="margin:0">
-        <input type="hidden" name="status" value="approved">
-        <button type="submit" class="btn" style="background:#dcfce7;color:#15803d;border:1px solid #86efac">✓ Одобрить</button>
-      </form>
-      {% endif %}
-      {% if r.status.value in ['new','approved','in_progress'] %}
-      <button class="btn btn-blue" onclick="openModal('assign')">＋ Назначить исполнителя</button>
-      {% endif %}
-      {% if r.status.value not in ['rejected','done'] %}
-      <button class="btn" style="background:#fee2e2;color:#dc2626;border:1px solid #fecaca" onclick="openModal('reject')">⊘ Отклонить</button>
-      {% endif %}
     {% endif %}
     {# Xato kategoriyaga tushgan zayavkani to'g'ri kategoriyaga o'tkazish #}
     {% if can(user,'move_request') %}
-    <button class="btn btn-light" onclick="openModal('move')">🔁 Перевести в другой отдел</button>
+    <button class="btn btn-light" onclick="openModal('move')">🔁 В другой отдел</button>
     {% endif %}
     {# Adashib tanlangan podkategoriyani almashtirish — admin va menejer #}
     {% set _other_subs = (subcats_map.get(r.department_id) or [])|rejectattr('id','equalto',r.subcategory_id)|list %}
     {% if can_change_subcategory(user) and _other_subs %}
-    <button class="btn btn-light" onclick="openModal('subcat')">📂 Перевести в другую подкатегорию</button>
+    <button class="btn btn-light" onclick="openModal('subcat')">🔁 В другую подкатегорию</button>
+    {% endif %}
+    {% if user.role.value in ['admin','manager'] and r.status.value in ['new','approved','in_progress'] %}
+    <button class="btn btn-blue" onclick="openModal('assign')">＋ Назначить исполнителя</button>
     {% endif %}
   </div>
 </div>
@@ -358,7 +356,7 @@
 {% if can_change_subcategory(user) and _other_subs %}
 <div class="modal-bg" id="modal-subcat">
   <div class="modal">
-    <h3>📂 Перевести в другую подкатегорию</h3>
+    <h3>🔁 Перевести в другую подкатегорию</h3>
     <form method="post" action="/requests/{{ r.id }}/subcategory">
       <div class="field"><label>Текущая подкатегория</label>
         <input type="text" value="{{ r.subcategory.name if r.subcategory else '—' }}" disabled></div>
@@ -374,7 +372,7 @@
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-light" onclick="closeModal('subcat')">Отмена</button>
-        <button type="submit" class="btn btn-blue">📂 Перевести</button>
+        <button type="submit" class="btn btn-blue">🔁 Перевести</button>
       </div>
     </form>
   </div>
