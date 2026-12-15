@@ -872,6 +872,15 @@ def create_request(request: Request, title: str = Form(...), description: str = 
         return RedirectResponse("/requests", 302)
     if not title.strip():
         return RedirectResponse("/requests?err=title", 302)
+    # kategoriyada podkategoriyalar bo'lsa — bittasini tanlash MAJBURIY
+    # (podkategoriyaga biriktirilgan xodimlar zayavkani faqat shu orqali ko'radi)
+    dep_subs = db.query(models.Subcategory.id).filter(
+        models.Subcategory.department_id == department_id).all()
+    if dep_subs and subcategory_id not in {sid for (sid,) in dep_subs}:
+        return RedirectResponse("/requests?err=" + urllib.parse.quote(
+            "Выберите подкатегорию заявки"), 302)
+    if not dep_subs:
+        subcategory_id = None
     dl = None
     if deadline:
         for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
@@ -1100,6 +1109,78 @@ def move_request(req_id: int, request: Request, department_id: int = Form(...),
     msg = urllib.parse.quote(f"Заявка переведена в категорию «{dep.name}»")
     # o'tkazilgandan keyin zayavka boshqa bo'limda — bo'limga biriktirilgan
     # xodim uni ko'rolmaydi, shuning uchun ro'yxat sahifasiga xabar bilan qaytamiz
+    if not can_see_request(user, r):
+        return RedirectResponse(f"/requests?ok={msg}", 302)
+    return RedirectResponse(f"/requests/{req_id}?ok={msg}", 302)
+
+
+def can_change_subcategory(user) -> bool:
+    """Podkategoriyani almashtirish — admin va menejer."""
+    return user is not None and user.role in (Role.admin, Role.manager)
+
+
+@app.post("/requests/{req_id}/subcategory")
+def change_subcategory(req_id: int, request: Request, subcategory_id: int = Form(...),
+                       reason: str = Form(""), db: Session = Depends(get_db)):
+    """Adashib tanlangan podkategoriyani shu kategoriyadagi boshqasiga almashtirish."""
+    user = current_user(request, db)
+    if not user:
+        return RedirectResponse("/login", 302)
+    r = db.get(models.Request, req_id)
+    if not r:
+        raise HTTPException(404, "Заявка не найдена")
+    if not can_change_subcategory(user) or not can_see_request(user, r):
+        return RedirectResponse(f"/requests/{req_id}", 302)
+    sub = db.get(models.Subcategory, subcategory_id)
+    if not sub or sub.department_id != r.department_id:
+        return RedirectResponse(f"/requests/{req_id}?err=" + urllib.parse.quote(
+            "Подкатегория не найдена в этой категории"), 302)
+    if sub.id == r.subcategory_id:
+        return RedirectResponse(f"/requests/{req_id}?err=" + urllib.parse.quote(
+            "Заявка уже в этой подкатегории"), 302)
+    old_sub_id = r.subcategory_id
+    old_name = r.subcategory.name if r.subcategory else "—"
+    r.subcategory_id = sub.id
+    # yangi podkategoriyani ko'rmaydigan ijrochilar zayavkadan olinadi
+    dropped = [a for a in list(r.assignees)
+               if (ids := user_subcat_ids(a)) is not None and sub.id not in ids]
+    for a in dropped:
+        r.assignees.remove(a)
+    if dropped:
+        r.assigned_to = r.assignees[-1].id if r.assignees else None
+    note = f"Подкатегория изменена: {old_name} → {sub.name}"
+    add_history(db, r, r.status, note[:255])
+    txt = f"📂 {note} — {display_name(user)}"
+    if dropped:
+        txt += "\nСняты исполнители: " + ", ".join(a.full_name for a in dropped)
+    if reason.strip():
+        txt += f"\n💬 {reason.strip()}"
+    db.add(models.Comment(request_id=r.id, user_id=user.id, text=txt))
+    db.commit()
+    db.refresh(r)
+    # xabar — faqat zayavkani avval ko'rmagan, endi ko'radigan xodimlarga
+    link = f"/requests/{r.id}"
+    site_text = (f"Заявка «{r.title}» переведена в подкатегорию {sub.name}")[:300]
+    tg_text = (f"📂 <b>Заявка переведена в вашу подкатегорию — MAXWAY</b>\n\n"
+               f"📌 <b>{r.title}</b>\n"
+               f"🏷 Категория: {r.department.name if r.department else '—'}\n"
+               f"📂 Подкатегория: {old_name} → {sub.name}\n"
+               f"🏢 Филиал: {r.branch_obj.name if r.branch_obj else (r.branch or '—')}\n"
+               f"✍️ Перевёл: {display_name(user)}")
+    if reason.strip():
+        tg_text += f"\n💬 Причина: {reason.strip()}"
+    chat_ids = []
+    for u in category_notify_users(db, r.department_id, user.id, sub.id, check_subcat=True):
+        ids = user_subcat_ids(u)
+        if ids is None or old_sub_id in ids:
+            continue          # avval ham ko'rardi — xabar shart emas
+        db.add(models.Notification(user_id=u.id, text=site_text, link=link,
+                                   from_name=display_name(user)))
+        if u.telegram_chat_id:
+            chat_ids.append(u.telegram_chat_id)
+    db.commit()
+    _send_async(chat_ids, tg_text, button_url=f"{get_app_url()}{link}")
+    msg = urllib.parse.quote(f"Заявка переведена в подкатегорию «{sub.name}»")
     if not can_see_request(user, r):
         return RedirectResponse(f"/requests?ok={msg}", 302)
     return RedirectResponse(f"/requests/{req_id}?ok={msg}", 302)
@@ -2306,6 +2387,7 @@ def has_perm(user, key):
 # shablonlarда `can(user, 'create_request')` sifatida ishlatiladi
 templates.env.globals["can"] = has_perm
 templates.env.globals["my_subcat_ids"] = user_subcat_ids
+templates.env.globals["can_change_subcategory"] = can_change_subcategory
 templates.env.globals["actor_label"] = actor_label
 templates.env.globals["is_protected_user"] = is_protected_user
 templates.env.globals["PERMISSION_DEFS"] = PERMISSION_DEFS

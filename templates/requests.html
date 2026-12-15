@@ -138,8 +138,8 @@
         <div class="field" style="flex:1"><label>Приоритет</label>
           <select name="priority"><option value="low">Низкий</option><option value="medium" selected>Средний</option><option value="high">Высокий</option></select></div>
       </div>
-      <div class="field" id="subcatField"><label>Подкатегория</label>
-        <select name="subcategory_id" id="subcatSelect"><option value="">— нет —</option></select></div>
+      <div class="field" id="subcatField"><label>Подкатегория *</label>
+        <select name="subcategory_id" id="subcatSelect"><option value="">— выберите подкатегорию —</option></select></div>
       <div class="field"><label>Название</label><input type="text" name="title" required></div>
       {% if user.role.value != 'client' %}
       <div class="field"><label>Филиал (локация) *</label>
@@ -191,9 +191,11 @@
     const cat = document.getElementById('catSelect').value;
     const sel = document.getElementById('subcatSelect');
     const list = SUBCATS[cat] || [];
-    sel.innerHTML = '<option value="">— нет —</option>';
+    sel.innerHTML = '<option value="">— выберите подкатегорию —</option>';
     list.forEach(s=>{ const o=document.createElement('option'); o.value=s.id; o.textContent=s.name; sel.appendChild(o); });
     document.getElementById('subcatField').style.display = list.length ? '' : 'none';
+    // podkategoriyasi bor kategoriyada tanlov majburiy
+    sel.required = list.length > 0;
   }
   function openModal(){document.getElementById('modal').classList.add('open'); updateSubcats();}
   function closeModal(){document.getElementById('modal').classList.remove('open')}

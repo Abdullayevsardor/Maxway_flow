@@ -36,6 +36,11 @@
     {% if can(user,'move_request') %}
     <button class="btn btn-light" onclick="openModal('move')">🔁 Перевести в другой отдел</button>
     {% endif %}
+    {# Adashib tanlangan podkategoriyani almashtirish — admin va menejer #}
+    {% set _other_subs = (subcats_map.get(r.department_id) or [])|rejectattr('id','equalto',r.subcategory_id)|list %}
+    {% if can_change_subcategory(user) and _other_subs %}
+    <button class="btn btn-light" onclick="openModal('subcat')">📂 Перевести в другую подкатегорию</button>
+    {% endif %}
   </div>
 </div>
 
@@ -348,6 +353,32 @@
     document.getElementById('moveSubField').style.display=list.length?'':'none';
   }
 </script>
+{% endif %}
+
+{% if can_change_subcategory(user) and _other_subs %}
+<div class="modal-bg" id="modal-subcat">
+  <div class="modal">
+    <h3>📂 Перевести в другую подкатегорию</h3>
+    <form method="post" action="/requests/{{ r.id }}/subcategory">
+      <div class="field"><label>Текущая подкатегория</label>
+        <input type="text" value="{{ r.subcategory.name if r.subcategory else '—' }}" disabled></div>
+      <div class="field"><label>Новая подкатегория</label>
+        <select name="subcategory_id" required>
+          <option value="">— выберите подкатегорию —</option>
+          {% for s in _other_subs %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+        </select></div>
+      <div class="field"><label>Причина</label>
+        <textarea name="reason" placeholder="Почему подкатегория выбрана неверно"></textarea></div>
+      <div style="font-size:12px;color:#94a3b8;margin-bottom:4px">
+        Категория и статус не меняются. Сотрудники новой подкатегории получат уведомление.
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-light" onclick="closeModal('subcat')">Отмена</button>
+        <button type="submit" class="btn btn-blue">📂 Перевести</button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endif %}
 
 <!-- Отклонить modal -->

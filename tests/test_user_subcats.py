@@ -150,3 +150,119 @@ def test_kategoriya_tahrirlanganda_biriktirish_saqlanadi(client, db, seed, tech)
     a.post(f"/admin/categories/{tech['dep'].id}/edit", data={
         "name": "Техотдел SC", "subcategories": "Сантехника"}, follow_redirects=False)
     assert _user(db, "keep@sc.uz").subcategories == []
+
+
+# ---------- zayavka yaratishda podkategoriya majburiy ----------
+
+def _new_req(client, user, dep_id, sub_id=None, title="Новая SC"):
+    data = {"title": title, "department_id": str(dep_id), "priority": "medium"}
+    if sub_id is not None:
+        data["subcategory_id"] = str(sub_id)
+    return login(client, user).post("/requests/create", data=data, follow_redirects=False)
+
+
+def test_filial_podkategoriyasiz_zayavka_berolmaydi(client, db, seed, tech):
+    resp = _new_req(client, seed["branch"], tech["dep"].id, title="Без выбора SC")
+    assert resp.status_code == 302 and "err=" in resp.headers["location"]
+    db.expire_all()
+    assert db.query(models.Request).filter(models.Request.title == "Без выбора SC").count() == 0
+
+
+def test_boshqa_kategoriya_podkategoriyasi_rad_etiladi(client, db, seed, tech):
+    other = models.Subcategory(name="Чужая2 SC", department_id=seed["dep_supply"].id)
+    db.add(other)
+    db.commit()
+    try:
+        resp = _new_req(client, seed["branch"], tech["dep"].id, other.id, title="Чужая SC")
+        assert "err=" in resp.headers["location"]
+    finally:
+        db.delete(other)
+        db.commit()
+
+
+def test_podkategoriya_bilan_zayavka_yaratiladi(client, db, seed, tech):
+    resp = _new_req(client, seed["branch"], tech["dep"].id, tech["pl"].id, title="С выбором SC")
+    assert resp.status_code == 302 and "err=" not in resp.headers["location"]
+    db.expire_all()
+    r = db.query(models.Request).filter(models.Request.title == "С выбором SC").one()
+    assert r.subcategory_id == tech["pl"].id
+
+
+def test_podkategoriyasiz_kategoriyada_majburiy_emas(client, db, seed):
+    resp = _new_req(client, seed["branch"], seed["dep_supply"].id, title="Снабжение SC")
+    assert "err=" not in resp.headers["location"]
+    db.expire_all()
+    r = db.query(models.Request).filter(models.Request.title == "Снабжение SC").one()
+    db.delete(r)
+    db.commit()
+
+
+def test_formada_podkategoriya_majburiy(client, seed, tech):
+    html = login(client, seed["branch"]).get("/requests").text
+    assert "Подкатегория *" in html and "sel.required" in html
+
+
+# ---------- «Перевести в другую подкатегорию» ----------
+
+def test_tugma_admin_va_menejerga_korinadi(client, db, seed, tech):
+    _create(client, seed, "mgr@sc.uz", tech["dep"].id, [], role="manager")
+    _create(client, seed, "ex@sc.uz", tech["dep"].id, [], role="executor")
+    url = f"/requests/{tech['r_el'].id}"
+    btn = "Перевести в другую подкатегорию"
+    assert btn in login(client, seed["admin"]).get(url).text
+    assert btn in login(client, _user(db, "mgr@sc.uz")).get(url).text
+    assert btn not in login(client, _user(db, "ex@sc.uz")).get(url).text
+
+
+def test_podkategoriya_almashtiriladi(client, db, seed, tech):
+    _create(client, seed, "pl@sc.uz", tech["dep"].id, [tech["pl"].id])
+    _create(client, seed, "el3@sc.uz", tech["dep"].id, [tech["el"].id])
+    pl, el = _user(db, "pl@sc.uz"), _user(db, "el3@sc.uz")
+    r = db.get(models.Request, tech["r_el"].id)
+    r.assignees.append(el)
+    r.status = models.Status.in_progress
+    db.commit()
+    resp = login(client, seed["admin"]).post(
+        f"/requests/{r.id}/subcategory",
+        data={"subcategory_id": str(tech["pl"].id), "reason": "это сантехника"},
+        follow_redirects=False)
+    assert resp.status_code == 302 and "ok=" in resp.headers["location"]
+    db.expire_all()
+    r = db.get(models.Request, tech["r_el"].id)
+    assert r.subcategory_id == tech["pl"].id
+    assert r.department_id == tech["dep"].id and r.status == models.Status.in_progress
+    # eski podkategoriya ijrochisi endi ko'rmaydi — zayavkadan olinadi
+    assert el not in r.assignees
+    assert any("Подкатегория изменена" in c.text for c in r.comments)
+    # yangi podkategoriya xodimiga xabar, eskisiga — yo'q
+    notes = db.query(models.Notification).filter(
+        models.Notification.link == f"/requests/{r.id}")
+    assert notes.filter(models.Notification.user_id == pl.id).count() == 1
+    assert notes.filter(models.Notification.user_id == el.id).count() == 0
+    c = login(client, pl)
+    assert c.get(f"/requests/{r.id}", follow_redirects=False).status_code == 200
+
+
+def test_ijrochi_podkategoriyani_almashtira_olmaydi(client, db, seed, tech):
+    _create(client, seed, "ex2@sc.uz", tech["dep"].id, [], role="executor")
+    login(client, _user(db, "ex2@sc.uz")).post(
+        f"/requests/{tech['r_el'].id}/subcategory",
+        data={"subcategory_id": str(tech["pl"].id)}, follow_redirects=False)
+    db.expire_all()
+    assert db.get(models.Request, tech["r_el"].id).subcategory_id == tech["el"].id
+
+
+def test_boshqa_kategoriya_podkategoriyasiga_otkazilmaydi(client, db, seed, tech):
+    other = models.Subcategory(name="Чужая3 SC", department_id=seed["dep_supply"].id)
+    db.add(other)
+    db.commit()
+    try:
+        resp = login(client, seed["admin"]).post(
+            f"/requests/{tech['r_el'].id}/subcategory",
+            data={"subcategory_id": str(other.id)}, follow_redirects=False)
+        assert "err=" in resp.headers["location"]
+        db.expire_all()
+        assert db.get(models.Request, tech["r_el"].id).subcategory_id == tech["el"].id
+    finally:
+        db.delete(other)
+        db.commit()
